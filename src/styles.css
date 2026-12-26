@@ -210,3 +210,11 @@ button:hover {
 .pane.is-resizing .pane-resize-handle::after {
   background: var(--accent);
 }
+
+.pane-status {
+  color: var(--accent);
+  font-size: 10px;
+  border: 1px solid var(--line);
+  padding: 1px 5px;
+  flex-shrink: 0;
+}
