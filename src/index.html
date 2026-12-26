@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tiling Shell</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="top-bar" aria-label="Панель управления и окна">
+      <div class="brand">S. <span>SHELL</span></div>
+
+      <span class="strip-label">ОКНА</span>
+      <div id="chips" class="chips" aria-label="Открытые окна"></div>
+
+      <form id="open-form" class="bar-form">
+        <input
+          id="url-input"
+          type="text"
+          placeholder="URL или запрос (Ctrl+K)"
+          autocomplete="off"
+        />
+        <button type="submit">+ КОЛ.</button>
+      </form>
+
+      <div class="strip-meta">
+        <span id="col-count">0 КОЛ.</span>
+        <button id="prev-col" type="button" title="Назад (Alt+H)">←</button>
+        <button id="next-col" type="button" title="Вперёд (Alt+L)">→</button>
+        <button id="toggle-accent" type="button">Тема</button>
+      </div>
+    </header>
+
+    <main id="ribbon" class="ribbon"></main>
+
+    <script type="module" src="main.js"></script>
+  </body>
+</html>
