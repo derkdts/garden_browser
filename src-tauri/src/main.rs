@@ -18,7 +18,17 @@ struct PaneRect {
 }
 
 fn label_for(id: &str) -> String {
-    format!("pane-{id}")
+    let safe_id: String = id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("pane-{safe_id}")
 }
 
 fn parse_external_url(raw: &str) -> Result<tauri::Url, String> {
