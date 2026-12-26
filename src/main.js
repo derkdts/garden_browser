@@ -1,15 +1,17 @@
-const STORAGE_KEY = "tiling_tauri_columns_v2";
-const MIN_PANE_W = 280;
-const DEFAULT_PANE_W = 560;
-const ACCENTS = ["#e5b84b", "#72c7a2", "#79a8ff", "#d69ad0"];
+import {
+  ACCENTS,
+  DEFAULT_PANE_WIDTH,
+  clampPaneWidth,
+  createDefaultColumn,
+  getHostname,
+  loadBrowserState,
+  normalizeUrl,
+  saveBrowserState,
+} from "./browser-state.js";
+import { NativePaneBridge } from "./native-panes.js";
 
 const invoke = window.__TAURI__?.core?.invoke;
-
-const state = {
-  columns: [],
-  activeId: null,
-  accent: ACCENTS[0],
-};
+const state = loadBrowserState({ viewportWidth: window.innerWidth });
 
 const ribbonEl = document.getElementById("ribbon");
 const chipsEl = document.getElementById("chips");
@@ -19,79 +21,19 @@ const inputEl = document.getElementById("url-input");
 
 const paneRegistry = new Map();
 let syncScheduled = false;
-let lastErrorText = "";
+let syncInProgress = false;
+let syncRequested = false;
 
 function setStatusError(message) {
-  lastErrorText = String(message || "");
-  countEl.textContent = lastErrorText
-    ? `ERR: ${lastErrorText.slice(0, 48)}`
+  const text = String(message || "");
+  countEl.textContent = text
+    ? `ERR: ${text.slice(0, 48)}`
     : `${state.columns.length} КОЛ.`;
-  countEl.title = lastErrorText;
-}
-
-function normalizeUrl(raw) {
-  const value = raw.trim();
-  if (!value) return null;
-  if (/^https?:\/\//i.test(value)) return value;
-  if (value.includes(".") && !value.includes(" ")) return `https://${value}`;
-  return `https://duckduckgo.com/?q=${encodeURIComponent(value)}`;
-}
-
-function getHostname(url) {
-  try {
-    return new URL(url).hostname.replace(/^www\./, "") || "PAGE";
-  } catch {
-    return "PAGE";
-  }
-}
-
-function clampPaneWidth(value) {
-  const max = Math.max(MIN_PANE_W, window.innerWidth - 24);
-  return Math.min(max, Math.max(MIN_PANE_W, Math.round(Number(value) || DEFAULT_PANE_W)));
+  countEl.title = text;
 }
 
 function saveState() {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // The app remains usable when storage is unavailable.
-  }
-}
-
-function loadState() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    if (saved && Array.isArray(saved.columns) && saved.columns.length) {
-      state.columns = saved.columns
-        .filter((column) => column && typeof column.id === "string" && typeof column.url === "string")
-        .map((column) => ({
-          id: column.id,
-          title: String(column.title || getHostname(column.url)).slice(0, 80),
-          url: column.url,
-          width: clampPaneWidth(column.width),
-          status: "init",
-        }));
-    }
-    if (saved?.activeId && state.columns.some((column) => column.id === saved.activeId)) {
-      state.activeId = saved.activeId;
-    }
-    if (ACCENTS.includes(saved?.accent)) state.accent = saved.accent;
-  } catch {
-    state.columns = [];
-  }
-
-  if (!state.columns.length) {
-    const url = "https://example.com";
-    state.columns = [{
-      id: crypto.randomUUID(),
-      title: getHostname(url).toUpperCase(),
-      url,
-      width: DEFAULT_PANE_W,
-      status: "init",
-    }];
-  }
-  state.activeId ||= state.columns[0].id;
-  document.documentElement.style.setProperty("--accent", state.accent);
+  saveBrowserState(state);
 }
 
 function getPaneRectPayload(column, entry) {
@@ -122,98 +64,40 @@ function setPaneStatus(column, entry, text) {
   if (entry?.statusEl) entry.statusEl.textContent = text;
 }
 
-async function mountNativePane(column, entry) {
-  if (!invoke) {
-    setStatusError("TAURI invoke недоступен");
-    setPaneStatus(column, entry, "NO_API");
-    return;
-  }
-  if (entry.mounted) return;
-
-  entry.mounted = true;
-  setPaneStatus(column, entry, "OPEN");
-  try {
-    await invoke("open_pane", { rect: getPaneRectPayload(column, entry) });
-    entry.lastUrl = column.url;
-    setPaneStatus(column, entry, "READY");
-    setStatusError("");
-  } catch (error) {
-    entry.mounted = false;
-    setPaneStatus(column, entry, "ERR");
-    setStatusError(`open_pane: ${error}`);
-  }
-}
-
-async function navigateNativePane(column, entry) {
-  if (!invoke) return;
-  if (!entry.mounted) return mountNativePane(column, entry);
-
-  setPaneStatus(column, entry, "NAV");
-  try {
-    await invoke("navigate_pane", { id: column.id, url: column.url });
-    entry.lastUrl = column.url;
-    setPaneStatus(column, entry, "READY");
-    setStatusError("");
-  } catch (error) {
-    setPaneStatus(column, entry, "ERR");
-    setStatusError(`navigate_pane: ${error}`);
-  }
-}
-
-async function reloadNativePane(column, entry) {
-  if (!invoke) return;
-  setPaneStatus(column, entry, "RELOAD");
-  try {
-    await invoke("reload_pane", { id: column.id });
-    setPaneStatus(column, entry, "READY");
-  } catch (error) {
-    setPaneStatus(column, entry, "ERR");
-    setStatusError(`reload_pane: ${error}`);
-  }
-}
-
-async function openExternalPopup(column) {
-  if (!invoke) return;
-  try {
-    await invoke("open_pane_window", { id: column.id, url: column.url });
-  } catch (error) {
-    setStatusError(`open_pane_window: ${error}`);
-  }
-}
-
-async function unmountNativePane(id) {
-  if (!invoke) return;
-  try {
-    await invoke("close_pane", { id });
-  } catch (error) {
-    setStatusError(`close_pane: ${error}`);
-  }
-}
+const nativePanes = new NativePaneBridge({
+  invoke,
+  onError: setStatusError,
+  setStatus: setPaneStatus,
+});
 
 function scheduleSync() {
-  if (syncScheduled) return;
+  syncRequested = true;
+  if (syncScheduled || syncInProgress) return;
   syncScheduled = true;
   requestAnimationFrame(async () => {
     syncScheduled = false;
-    const rects = [];
+    syncInProgress = true;
+    try {
+      do {
+        syncRequested = false;
+        const rects = [];
 
-    for (const column of state.columns) {
-      const entry = paneRegistry.get(column.id);
-      if (!entry) continue;
-      if (!entry.mounted) {
-        await mountNativePane(column, entry);
-      } else if (entry.lastUrl !== column.url) {
-        await navigateNativePane(column, entry);
-      }
-      if (entry.mounted) rects.push(getPaneRectPayload(column, entry));
-    }
+        for (const column of state.columns) {
+          const entry = paneRegistry.get(column.id);
+          if (!entry) continue;
+          if (!entry.mounted) {
+            await nativePanes.mount(column, entry, getPaneRectPayload(column, entry));
+          } else if (entry.lastUrl !== column.url) {
+            await nativePanes.navigate(column, entry);
+          }
+          if (entry.mounted) rects.push(getPaneRectPayload(column, entry));
+        }
 
-    if (invoke && rects.length) {
-      try {
-        await invoke("sync_panes", { rects });
-      } catch (error) {
-        setStatusError(`sync_panes: ${error}`);
-      }
+        await nativePanes.sync(rects);
+      } while (syncRequested);
+    } finally {
+      syncInProgress = false;
+      if (syncRequested) scheduleSync();
     }
   });
 }
@@ -260,7 +144,7 @@ function setupResize(column, pane) {
     const startWidth = column.width;
 
     const move = (moveEvent) => {
-      column.width = clampPaneWidth(startWidth + moveEvent.clientX - startX);
+      column.width = clampPaneWidth(startWidth + moveEvent.clientX - startX, window.innerWidth);
       pane.style.setProperty("--pane-w", `${column.width}px`);
       scheduleSync();
     };
@@ -303,17 +187,19 @@ function renderPane(column) {
     statusEl: pane.querySelector(".pane-status"),
     slotEl: pane.querySelector(".pane-slot"),
     mounted: false,
+    mountPromise: null,
     lastUrl: null,
+    getRect: () => getPaneRectPayload(column, entry),
   };
   paneRegistry.set(column.id, entry);
   setPaneStatus(column, entry, column.status || "init");
 
   pane.addEventListener("pointerdown", () => setActive(column.id));
   pane.querySelector('[data-action="reload"]').addEventListener("click", () => {
-    reloadNativePane(column, entry);
+    nativePanes.reload(column, entry);
   });
   pane.querySelector('[data-action="popup"]').addEventListener("click", () => {
-    openExternalPopup(column);
+    nativePanes.openWindow(column, entry);
   });
   pane.querySelector('[data-action="close"]').addEventListener("click", () => {
     closePane(column.id);
@@ -342,18 +228,11 @@ async function closePane(id) {
   const index = state.columns.findIndex((column) => column.id === id);
   if (index === -1) return;
 
-  await unmountNativePane(id);
+  await nativePanes.close(id);
   paneRegistry.delete(id);
   state.columns.splice(index, 1);
   if (!state.columns.length) {
-    const url = "https://example.com";
-    state.columns.push({
-      id: crypto.randomUUID(),
-      title: getHostname(url).toUpperCase(),
-      url,
-      width: DEFAULT_PANE_W,
-      status: "init",
-    });
+    state.columns.push(createDefaultColumn());
   }
   if (state.activeId === id) {
     state.activeId = state.columns[Math.min(index, state.columns.length - 1)].id;
@@ -369,7 +248,7 @@ function addPane(rawUrl) {
     id: crypto.randomUUID(),
     title: getHostname(url).toUpperCase(),
     url,
-    width: DEFAULT_PANE_W,
+    width: DEFAULT_PANE_WIDTH,
     status: "init",
   };
   state.columns.push(column);
@@ -422,5 +301,5 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-loadState();
+document.documentElement.style.setProperty("--accent", state.accent);
 render();

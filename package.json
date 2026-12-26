@@ -1,12 +1,13 @@
 {
   "name": "tiling-garden-tauri",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",
-    "build": "tauri build"
+    "build": "tauri build",
+    "test": "node --test"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0"
